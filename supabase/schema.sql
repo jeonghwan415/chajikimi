@@ -218,13 +218,14 @@ language plpgsql security definer set search_path = public as $$
 declare c public.centers; oc public.center_open_codes; tries int;
 begin
   if auth.uid() is null then raise exception '로그인이 필요해요' using errcode = '28000'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(auth.uid()::text, 0));   -- 한꺼번에 여러 번 보내 제한을 피하지 못하게 한 사람씩 차례로
   delete from public.join_attempts where at < now() - interval '1 day';
   select count(*) into tries from public.join_attempts where user_id = auth.uid() and at > now() - interval '15 minutes';
   if tries >= 10 then raise exception '여러 번 틀려서 15분 동안 잠겼어요' using errcode = '22023'; end if;
   select * into oc from public.center_open_codes o where o.code = upper(btrim(coalesce(p_open_code, ''))) for update;
   if not found then
     insert into public.join_attempts (user_id) values (auth.uid());
-    raise exception '센터 개설 코드가 맞지 않아요. 프로그램을 만든 분께 받은 코드를 넣어 주세요' using errcode = '22023';
+    return;   -- 빈 결과 = 코드가 틀림. 여기서 오류(raise)를 내면 위의 시도 기록까지 되돌려져 잠금이 안 됨
   end if;
   if oc.used_at is not null then raise exception '이미 쓴 센터 개설 코드예요. 새 코드를 받아 주세요' using errcode = '22023'; end if;
   if coalesce(p_privacy_ack, false) is false then
@@ -250,6 +251,7 @@ language plpgsql security definer set search_path = public as $$
 declare c public.centers; tries int;
 begin
   if auth.uid() is null then raise exception '로그인이 필요해요' using errcode = '28000'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(auth.uid()::text, 0));   -- 한꺼번에 여러 번 보내 제한을 피하지 못하게 한 사람씩 차례로
   delete from public.join_attempts where at < now() - interval '1 day';
   select count(*) into tries from public.join_attempts
    where user_id = auth.uid() and at > now() - interval '15 minutes';
@@ -259,7 +261,7 @@ begin
   select * into c from public.centers where invite_code = upper(btrim(p_code)) and not blocked;
   if not found then
     insert into public.join_attempts (user_id) values (auth.uid());
-    raise exception '초대 코드가 맞지 않아요' using errcode = '22023';
+    return;   -- 빈 결과 = 코드가 틀림 (오류를 내면 시도 기록이 되돌려져 잠금이 안 됨)
   end if;
   insert into public.center_members (center_id, user_id, role, display_name)
   values (c.id, auth.uid(), 'teacher', left(btrim(coalesce(p_display_name, '')), 30))
